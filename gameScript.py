@@ -15,17 +15,20 @@ try:  # macOS-only window capture APIs
 except ImportError:
     Quartz = CG = kUTTypePNG = None
 
-# Configure logging
+# Logging (handlers are attached in setup_logging() so importing has no side effects)
 LOG_FILE = "extracted_numbers.log"
-_formatter = logging.Formatter('%(asctime)s - %(message)s')
-_file_handler = logging.FileHandler(LOG_FILE, mode='w')  # Overwrite on each start
-_file_handler.setFormatter(_formatter)
-_console_handler = logging.StreamHandler()
-_console_handler.setFormatter(_formatter)
 logger = logging.getLogger("gameScript")
 logger.setLevel(logging.INFO)
-logger.addHandler(_file_handler)
-logger.addHandler(_console_handler)
+
+
+def setup_logging():
+    formatter = logging.Formatter('%(asctime)s - %(message)s')
+    file_handler = logging.FileHandler(LOG_FILE, mode='w')  # Overwrite on each start
+    console_handler = logging.StreamHandler()
+    for handler in (file_handler, console_handler):
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+
 
 # Configuration
 CROP_BOX = (0.86, 0.86, 0.93, 0.90)  # left, top, right, bottom as image fractions
@@ -287,6 +290,7 @@ class ImageProcessor:
 
 
 def main():
+    setup_logging()
     image_processor = ImageProcessor()
     # Fail early (before any key is pressed) if the window can't be found
     if image_processor.get_chiaki_window_id() is None:

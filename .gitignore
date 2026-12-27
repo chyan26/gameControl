@@ -12,3 +12,5 @@ cropped_image.png
 
 # Exclude PNG files in the test_data folder
 !test_data/*.png
+__pycache__/
+.pytest_cache/
