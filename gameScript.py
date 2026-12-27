@@ -48,7 +48,7 @@ def get_keyboard():
     return _keyboard
 
 
-def press_key(key, duration):
+def press_key(key, duration: float) -> None:
     """
     Press and hold a key for a specified duration using a timing loop.
     """
@@ -68,7 +68,7 @@ def press_key(key, duration):
         keyboard.release(key)
 
 
-def run_steps(steps, final_wait=0.0):
+def run_steps(steps: list, final_wait: float = 0.0) -> None:
     """
     Runs (key, hold_seconds, wait_after_seconds) steps in order.
     """
@@ -125,7 +125,7 @@ def execute_sequence():
 
 
 
-def prepare_ocr_image(img):
+def prepare_ocr_image(img: Image.Image) -> Image.Image:
     """
     Crops the rune counter region and enhances it for OCR.
     """
@@ -137,7 +137,7 @@ def prepare_ocr_image(img):
     return ImageEnhance.Contrast(cropped).enhance(2.0)
 
 
-def parse_number(texts):
+def parse_number(texts) -> "str | None":
     """
     Returns the first number found in a list of OCR strings (thousand
     separators removed), or None.
@@ -183,7 +183,7 @@ class ImageProcessor:
                 return window['kCGWindowNumber']
         return None
 
-    def capture_window(self, window_id, filename):
+    def capture_window(self, window_id: int, filename: str) -> bool:
         """
         Captures the window image and saves it to the specified filename.
         Returns True on success.
@@ -206,7 +206,7 @@ class ImageProcessor:
         logger.info(f"Screenshot saved to {filename}")
         return True
 
-    def extract_number_from_image(self, image_path):
+    def extract_number_from_image(self, image_path: str) -> "str | None":
         """
         Extracts a number from the lower-right corner of the given image using OCR.
         Returns the number as a string, or None if nothing could be read.
@@ -224,7 +224,7 @@ class ImageProcessor:
             logger.info("No number found.")
         return number
 
-    def compare_images(self, img1_path, img2_path, tolerance=10):
+    def compare_images(self, img1_path: str, img2_path: str, tolerance: float = IMAGE_TOLERANCE) -> bool:
         """
         Compares two images and returns True if they are similar within the given tolerance.
         Raises FileNotFoundError if either image is missing.
@@ -246,7 +246,7 @@ class ImageProcessor:
                 os.remove(f)
                 logger.info(f"Deleted old screenshot: {f}")
 
-    def capture_and_process(self, window_id, sequence_count):
+    def capture_and_process(self, window_id: int, sequence_count: int) -> bool:
         """
         Captures the window image, extracts the number, compares images, and checks conditions.
         Returns True if the sequence should continue, False otherwise.
