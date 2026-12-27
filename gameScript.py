@@ -23,6 +23,11 @@ logging.basicConfig(
     level=logging.INFO
 )
 
+# Configuration
+CROP_BOX = (0.86, 0.86, 0.93, 0.90)  # left, top, right, bottom as image fractions
+IMAGE_TOLERANCE = 10  # RMS difference above which the screen counts as changed
+START_DELAY = 3  # seconds before the macro starts
+
 _keyboard = None
 
 
@@ -41,7 +46,10 @@ def press_key(key, duration):
     """
     from pynput.keyboard import Key
     keyboard = get_keyboard()
-    key_name = key.name if isinstance(key, Key) else key.upper()  # Handle Key objects and strings
+    # Multi-character names such as "up" or "enter" map to pynput Key members
+    if isinstance(key, str) and len(key) > 1:
+        key = getattr(Key, key)
+    key_name = key.name if isinstance(key, Key) else key.upper()
     print(f"Pressing {key_name} for {duration} seconds...")
     start_time = time.perf_counter()
     keyboard.press(key)
@@ -50,52 +58,65 @@ def press_key(key, duration):
             time.sleep(0.01)  # Reduce CPU usage
     finally:
         keyboard.release(key)
-        #print(f"Released {key_name} after {duration} seconds.")
+
+
+def run_steps(steps, final_wait=0.0):
+    """
+    Runs (key, hold_seconds, wait_after_seconds) steps in order.
+    """
+    for key, hold, wait in steps:
+        press_key(key, hold)
+        if wait:
+            time.sleep(wait)
+    if final_wait:
+        print(f"Waiting for {final_wait} seconds...")
+        time.sleep(final_wait)
+
+
+# Key sequences: (key, hold_seconds, wait_after_seconds)
+GOBACK_STEPS = [
+    ('t', 0.5, 0),
+    ('c', 0.5, 0),
+    ('up', 0.1, 0.2),
+    ('up', 0.1, 0.2),
+    ('up', 0.1, 0.2),
+    ('up', 0.1, 0.2),
+    ('enter', 0.5, 0.2),
+    ('enter', 0.2, 0.2),
+    ('enter', 0.2, 0),
+]
+RUN_STEPS = [
+    ('w', 4.7, 0),
+    ('a', 1.0, 0),
+    ('w', 0.5, 0),
+    ('1', 0.5, 4),
+]
+RESET_STEPS = [
+    ('t', 0.5, 0),
+    ('c', 0.5, 0),
+    ('enter', 0.5, 0.2),
+    ('enter', 0.2, 0.2),
+    ('enter', 0.2, 0),
+]
+RELOAD_WAIT = 6  # seconds to wait for the game to reload
+
 
 def goback_to_start():
     """
-    This script is used to return to the start position in the game.
+    Returns to the start position in the game.
     """
-    from pynput.keyboard import Key
-    press_key('t', 0.5)
-    press_key('c', 0.5)
-    press_key(Key.up, 0.1)
-    time.sleep(0.2)    
-    press_key(Key.up, 0.1)
-    time.sleep(0.2) 
-    press_key(Key.up, 0.1)
-    time.sleep(0.2) 
-    press_key(Key.up, 0.1)
-    time.sleep(0.2) 
-    press_key(Key.enter, 0.5)
-    time.sleep(0.2)
-    press_key(Key.enter, 0.2)
-    time.sleep(0.2)
-    press_key(Key.enter, 0.2)
-    print("Waiting for 6 seconds...")
-    time.sleep(6)
+    run_steps(GOBACK_STEPS, RELOAD_WAIT)
+
 
 def execute_sequence():
     """
-    Executes the key press sequence starting from 'w'.
+    Runs to the farming spot and reloads the area.
     """
-    from pynput.keyboard import Key
-    press_key('w', 4.7)
-    press_key('a', 1.0)
-    press_key('w', 0.5)
-    press_key('1', 0.5)
-    time.sleep(4)
+    run_steps(RUN_STEPS)
+    run_steps(RESET_STEPS, RELOAD_WAIT)
 
-    press_key('t', 0.5)
-    press_key('c', 0.5)
-    press_key(Key.enter, 0.5)
-    time.sleep(0.2)
-    press_key(Key.enter, 0.2)
-    time.sleep(0.2)
-    press_key(Key.enter, 0.2)
-    print("Waiting for 6 seconds...")
-    time.sleep(6)
-    
+
+
 class ImageProcessor:
     def __init__(self):
         self.last_image_path = None
@@ -144,10 +165,9 @@ class ImageProcessor:
 
         # Crop the lower-right corner (adjust coordinates as needed)
         width, height = img.size
-        left = width * 0.86  # Start at 86% of the width
-        top = height * 0.86  # Start at 86% of the height
-        right = width * 0.93  # End at 93% of the width
-        bottom = height * 0.90  # End at 90% of the height
+        left, top, right, bottom = (
+            width * CROP_BOX[0], height * CROP_BOX[1],
+            width * CROP_BOX[2], height * CROP_BOX[3])
 
         cropped_img = img.crop((left, top, right, bottom))
         # Enhance the image
@@ -211,7 +231,7 @@ class ImageProcessor:
         self.capture_window(window_id, current_image_path)
 
         # Compare images
-        if self.last_image_path and not self.compare_images(self.last_image_path, current_image_path, tolerance=10):
+        if self.last_image_path and not self.compare_images(self.last_image_path, current_image_path, tolerance=IMAGE_TOLERANCE):
             print("Window image changed! Going back to start and resetting sequence.")
             goback_to_start()
             self.last_image_path = None  # Update the last image path
@@ -240,8 +260,8 @@ class ImageProcessor:
 
 
 async def main():
-    print("Starting in 3 seconds...")
-    await asyncio.sleep(3)
+    print(f"Starting in {START_DELAY} seconds...")
+    await asyncio.sleep(START_DELAY)
 
     sequence_count = 0
     image_processor = ImageProcessor()  # Initialize the ImageProcessor class
