@@ -1,23 +1,18 @@
-import time
-start_import = time.time()
-
-# --- your imports ---
-from pynput.keyboard import Controller, Key
-import Quartz
-import Quartz.CoreGraphics as CG
-from CoreServices import kUTTypePNG
-from PIL import Image, ImageChops, ImageStat, ImageFilter, ImageEnhance
-import pytesseract
-import re
-import os
-#os.environ["TESSDATA_PREFIX"] = "/opt/local/share/tessdata"
+import asyncio
 import glob
 import logging
-import asyncio
-import easyocr
-# --- end of imports ---
+import os
+import re
+import time
 
-print(f"Imports took {time.time() - start_import:.3f} seconds")
+from PIL import Image, ImageChops, ImageStat, ImageFilter, ImageEnhance
+
+try:  # macOS-only window capture APIs
+    import Quartz
+    import Quartz.CoreGraphics as CG
+    from CoreServices import kUTTypePNG
+except ImportError:
+    Quartz = CG = kUTTypePNG = None
 
 # Configure logging
 LOG_FILE = "extracted_numbers.log"
@@ -28,38 +23,24 @@ logging.basicConfig(
     level=logging.INFO
 )
 
-# Initialize the keyboard controller
-keyboard = Controller()
+_keyboard = None
 
-def get_chiaki_window_id():
-    window_list = CG.CGWindowListCopyWindowInfo(CG.kCGWindowListOptionOnScreenOnly, CG.kCGNullWindowID)
-    for window in window_list:
-        owner = window.get('kCGWindowOwnerName', '')
-        name = window.get('kCGWindowName', '')
-        if 'chiaki' in owner.lower() or 'chiaki' in name.lower():
-            return window['kCGWindowNumber']
-    return None
 
-def capture_window(window_id, filename):
-    image = CG.CGWindowListCreateImage(
-        CG.CGRectNull,
-        CG.kCGWindowListOptionIncludingWindow,
-        window_id,
-        CG.kCGWindowImageDefault)
-    if image is None:
-        print("Failed to capture window.")
-        return
-    dest = Quartz.CGImageDestinationCreateWithURL(
-        Quartz.CFURLCreateWithFileSystemPath(None, filename, Quartz.kCFURLPOSIXPathStyle, False),
-        kUTTypePNG, 1, None)
-    Quartz.CGImageDestinationAddImage(dest, image, None)
-    Quartz.CGImageDestinationFinalize(dest)
-    print(f"Screenshot saved to {filename}")
+def get_keyboard():
+    """Lazily create the pynput keyboard controller."""
+    global _keyboard
+    if _keyboard is None:
+        from pynput.keyboard import Controller
+        _keyboard = Controller()
+    return _keyboard
+
 
 def press_key(key, duration):
     """
     Press and hold a key for a specified duration using a timing loop.
     """
+    from pynput.keyboard import Key
+    keyboard = get_keyboard()
     key_name = key.name if isinstance(key, Key) else key.upper()  # Handle Key objects and strings
     print(f"Pressing {key_name} for {duration} seconds...")
     start_time = time.perf_counter()
@@ -75,6 +56,7 @@ def goback_to_start():
     """
     This script is used to return to the start position in the game.
     """
+    from pynput.keyboard import Key
     press_key('t', 0.5)
     press_key('c', 0.5)
     press_key(Key.up, 0.1)
@@ -97,6 +79,7 @@ def execute_sequence():
     """
     Executes the key press sequence starting from 'w'.
     """
+    from pynput.keyboard import Key
     press_key('w', 4.7)
     press_key('a', 1.0)
     press_key('w', 0.5)
@@ -154,8 +137,10 @@ class ImageProcessor:
         """
         Extracts a number from the lower-right corner of the given image using OCR.
         """
+        import pytesseract
+        import easyocr
         img = Image.open(image_path)
-        img = img.convert("L")  # Convert to grayscale
+        img = img.convert("L")  # Convert to grayscale  # Convert to grayscale
 
         # Crop the lower-right corner (adjust coordinates as needed)
         width, height = img.size
