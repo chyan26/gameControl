@@ -1,8 +1,9 @@
-import asyncio
 import glob
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 
 from PIL import Image, ImageChops, ImageStat, ImageFilter, ImageEnhance
@@ -152,6 +153,11 @@ class ImageProcessor:
         self.last_extracted_number = None
         self.suspect_readings = 0  # consecutive failed or decreasing OCR readings
         self._reader = None
+        self.work_dir = tempfile.mkdtemp(prefix="gamecontrol_")
+
+    def cleanup(self):
+        """Removes all temporary screenshots."""
+        shutil.rmtree(self.work_dir, ignore_errors=True)
 
     def get_reader(self):
         """Creates the (slow to initialise) easyOCR reader once and reuses it."""
@@ -162,8 +168,10 @@ class ImageProcessor:
 
     def get_chiaki_window_id(self):
         """
-        Retrieves the Chiaki window ID.
+        Retrieves the Chiaki window ID, or None if it is not on screen.
         """
+        if CG is None:
+            raise RuntimeError("Window capture requires macOS (pyobjc Quartz).")
         window_list = CG.CGWindowListCopyWindowInfo(CG.kCGWindowListOptionOnScreenOnly, CG.kCGNullWindowID)
         for window in window_list:
             owner = window.get('kCGWindowOwnerName', '')
@@ -175,6 +183,7 @@ class ImageProcessor:
     def capture_window(self, window_id, filename):
         """
         Captures the window image and saves it to the specified filename.
+        Returns True on success.
         """
         image = CG.CGWindowListCreateImage(
             CG.CGRectNull,
@@ -183,15 +192,17 @@ class ImageProcessor:
             CG.kCGWindowImageDefault)
         if image is None:
             logger.error("Failed to capture window.")
-            return
+            return False
         dest = Quartz.CGImageDestinationCreateWithURL(
             Quartz.CFURLCreateWithFileSystemPath(None, filename, Quartz.kCFURLPOSIXPathStyle, False),
             kUTTypePNG, 1, None)
         Quartz.CGImageDestinationAddImage(dest, image, None)
-        Quartz.CGImageDestinationFinalize(dest)
+        if not Quartz.CGImageDestinationFinalize(dest):
+            logger.error("Failed to write screenshot.")
+            return False
         logger.info(f"Screenshot saved to {filename}")
-        
-            
+        return True
+
     def extract_number_from_image(self, image_path):
         """
         Extracts a number from the lower-right corner of the given image using OCR.
@@ -199,9 +210,10 @@ class ImageProcessor:
         """
         with Image.open(image_path) as img:
             cropped_img = prepare_ocr_image(img)
-        cropped_img.save("cropped_image.png")  # Kept for debugging OCR problems
+        cropped_img.save(os.path.join(self.work_dir, "cropped_image.png"))  # Kept for debugging OCR problems
 
-        texts = self.get_reader().readtext("cropped_image.png", detail=0, allowlist="0123456789,.")
+        texts = self.get_reader().readtext(
+            os.path.join(self.work_dir, "cropped_image.png"), detail=0, allowlist="0123456789,.")
         number = parse_number(texts)
         if number:
             logger.info(f"Extracted number: {number}")
@@ -212,37 +224,34 @@ class ImageProcessor:
     def compare_images(self, img1_path, img2_path, tolerance=10):
         """
         Compares two images and returns True if they are similar within the given tolerance.
+        Raises FileNotFoundError if either image is missing.
         """
-        if not os.path.exists(img1_path) or not os.path.exists(img2_path):
-            return True  # If one doesn't exist, treat as equal for first run
-        img1 = Image.open(img1_path).convert("RGB")
-        img2 = Image.open(img2_path).convert("RGB")
-        diff = ImageChops.difference(img1, img2)
+        with Image.open(img1_path) as a, Image.open(img2_path) as b:
+            diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
         stat = ImageStat.Stat(diff)
         rms = sum([v**2 for v in stat.mean]) ** 0.5
         logger.info(f"RMS difference: {rms}")
         return rms < tolerance  # True if images are similar enough
 
-    async def delete_old_images(self, current_image_path):
+    def delete_old_images(self, current_image_path):
         """
-        Deletes old screenshots except the last and current ones asynchronously.
+        Deletes old screenshots except the last and current ones.
         """
         keep = {self.last_image_path, current_image_path}
-        tasks = []
-        for f in glob.glob("chiaki_capture_*.png"):
-            if f not in keep and f is not None:
-                tasks.append(asyncio.to_thread(os.remove, f))  # Schedule deletion in a separate thread
-                logger.info(f"Scheduled deletion for: {f}")
-        await asyncio.gather(*tasks)  # Wait for all deletions to complete
-        logger.info("Old images deleted.")
+        for f in glob.glob(os.path.join(self.work_dir, "chiaki_capture_*.png")):
+            if f not in keep:
+                os.remove(f)
+                logger.info(f"Deleted old screenshot: {f}")
 
-    async def capture_and_process(self, window_id, sequence_count):
+    def capture_and_process(self, window_id, sequence_count):
         """
         Captures the window image, extracts the number, compares images, and checks conditions.
         Returns True if the sequence should continue, False otherwise.
         """
-        current_image_path = f"chiaki_capture_{sequence_count}.png"
-        self.capture_window(window_id, current_image_path)
+        current_image_path = os.path.join(self.work_dir, f"chiaki_capture_{sequence_count}.png")
+        if not self.capture_window(window_id, current_image_path):
+            logger.info("Sequence stopped because the screen could not be captured.")
+            return False
 
         # Compare images
         if self.last_image_path and not self.compare_images(self.last_image_path, current_image_path, tolerance=IMAGE_TOLERANCE):
@@ -271,41 +280,44 @@ class ImageProcessor:
         else:
             self.suspect_readings = 0
 
-        # Delete old screenshots asynchronously
-        await self.delete_old_images(current_image_path)
+        self.delete_old_images(current_image_path)
 
         self.last_image_path = current_image_path  # Update the last image path
         return True  # Continue the sequence
 
 
-async def main():
+def main():
+    image_processor = ImageProcessor()
+    # Fail early (before any key is pressed) if the window can't be found
+    if image_processor.get_chiaki_window_id() is None:
+        logger.error("Chiaki-ng window not found. Start Chiaki-ng and make it visible first.")
+        image_processor.cleanup()
+        return
+
     logger.info(f"Starting in {START_DELAY} seconds...")
-    await asyncio.sleep(START_DELAY)
+    time.sleep(START_DELAY)
 
     sequence_count = 0
-    image_processor = ImageProcessor()  # Initialize the ImageProcessor class
-
     try:
         while True:
             sequence_count += 1
             if sequence_count > 1:
+                # Never send keys blindly if the game window disappeared
                 window_id = image_processor.get_chiaki_window_id()
-                if window_id:
-                    if not await image_processor.capture_and_process(window_id, sequence_count):
-                        break  # Stop the sequence if conditions are met
-                else:
-                    logger.warning("Chiaki-ng window not found.")
+                if window_id is None:
+                    logger.error("Chiaki-ng window not found. Stopping.")
+                    break
+                if not image_processor.capture_and_process(window_id, sequence_count):
+                    break  # Stop the sequence if conditions are met
             logger.info(f"Executing sequence {sequence_count}...")
             execute_sequence()
-            
     except KeyboardInterrupt:
         logger.info("Script interrupted by user. Exiting...")
+    finally:
+        image_processor.cleanup()
 
     logger.info("Done!")
 
+
 if __name__ == "__main__":
-    asyncio.run(main())
-    #goback_to_start()  # Ensure we return to the start position at the end of the script
-    
-    #image_processor = ImageProcessor()
-    #image_processor.extract_number_from_image("chiaki_capture_2.png")  # Example usage of the OCR function
+    main()
