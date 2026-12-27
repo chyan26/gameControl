@@ -16,12 +16,15 @@ except ImportError:
 
 # Configure logging
 LOG_FILE = "extracted_numbers.log"
-logging.basicConfig(
-    filename=LOG_FILE,
-    filemode='w',  # Overwrite the log file each time the program starts
-    format='%(asctime)s - %(message)s',
-    level=logging.INFO
-)
+_formatter = logging.Formatter('%(asctime)s - %(message)s')
+_file_handler = logging.FileHandler(LOG_FILE, mode='w')  # Overwrite on each start
+_file_handler.setFormatter(_formatter)
+_console_handler = logging.StreamHandler()
+_console_handler.setFormatter(_formatter)
+logger = logging.getLogger("gameScript")
+logger.setLevel(logging.INFO)
+logger.addHandler(_file_handler)
+logger.addHandler(_console_handler)
 
 # Configuration
 CROP_BOX = (0.86, 0.86, 0.93, 0.90)  # left, top, right, bottom as image fractions
@@ -50,7 +53,7 @@ def press_key(key, duration):
     if isinstance(key, str) and len(key) > 1:
         key = getattr(Key, key)
     key_name = key.name if isinstance(key, Key) else key.upper()
-    print(f"Pressing {key_name} for {duration} seconds...")
+    logger.info(f"Pressing {key_name} for {duration} seconds...")
     start_time = time.perf_counter()
     keyboard.press(key)
     try:
@@ -69,7 +72,7 @@ def run_steps(steps, final_wait=0.0):
         if wait:
             time.sleep(wait)
     if final_wait:
-        print(f"Waiting for {final_wait} seconds...")
+        logger.info(f"Waiting for {final_wait} seconds...")
         time.sleep(final_wait)
 
 
@@ -144,14 +147,14 @@ class ImageProcessor:
             window_id,
             CG.kCGWindowImageDefault)
         if image is None:
-            print("Failed to capture window.")
+            logger.error("Failed to capture window.")
             return
         dest = Quartz.CGImageDestinationCreateWithURL(
             Quartz.CFURLCreateWithFileSystemPath(None, filename, Quartz.kCFURLPOSIXPathStyle, False),
             kUTTypePNG, 1, None)
         Quartz.CGImageDestinationAddImage(dest, image, None)
         Quartz.CGImageDestinationFinalize(dest)
-        print(f"Screenshot saved to {filename}")
+        logger.info(f"Screenshot saved to {filename}")
         
             
     def extract_number_from_image(self, image_path):
@@ -187,12 +190,10 @@ class ImageProcessor:
         match = re.search(r'\d+', text[0])
         if match:
             number = match.group()
-            print(f"Extracted number: {number}")
-            logging.info(f"Extracted number: {number}")  # Log the extracted number
+            logger.info(f"Extracted number: {number}")
             return number
         else:
-            print("No number found.")
-            logging.info("No number found.")  # Log the failure to extract a number
+            logger.info("No number found.")
             return None
 
     def compare_images(self, img1_path, img2_path, tolerance=10):
@@ -206,7 +207,7 @@ class ImageProcessor:
         diff = ImageChops.difference(img1, img2)
         stat = ImageStat.Stat(diff)
         rms = sum([v**2 for v in stat.mean]) ** 0.5
-        print(f"RMS difference: {rms}")
+        logger.info(f"RMS difference: {rms}")
         return rms < tolerance  # True if images are similar enough
 
     async def delete_old_images(self, current_image_path):
@@ -218,9 +219,9 @@ class ImageProcessor:
         for f in glob.glob("chiaki_capture_*.png"):
             if f not in keep and f is not None:
                 tasks.append(asyncio.to_thread(os.remove, f))  # Schedule deletion in a separate thread
-                print(f"Scheduled deletion for: {f}")
+                logger.info(f"Scheduled deletion for: {f}")
         await asyncio.gather(*tasks)  # Wait for all deletions to complete
-        print("Old images deleted.")
+        logger.info("Old images deleted.")
 
     async def capture_and_process(self, window_id, sequence_count):
         """
@@ -232,7 +233,7 @@ class ImageProcessor:
 
         # Compare images
         if self.last_image_path and not self.compare_images(self.last_image_path, current_image_path, tolerance=IMAGE_TOLERANCE):
-            print("Window image changed! Going back to start and resetting sequence.")
+            logger.info("Window image changed! Going back to start and resetting sequence.")
             goback_to_start()
             self.last_image_path = None  # Update the last image path
             return True  # Restart the sequence
@@ -240,16 +241,13 @@ class ImageProcessor:
         # Extract number from the captured image
         extracted_number = self.extract_number_from_image(current_image_path)
         if extracted_number:
-            print(f"Extracted number from image: {extracted_number}")
-            logging.info(f"Extracted number: {extracted_number}")
+            logger.info(f"Extracted number from image: {extracted_number}")
             if self.last_extracted_number and int(extracted_number) < int(self.last_extracted_number):
-                print("Extracted number reduced. Stopping sequence.")
-                logging.info(f"Sequence stopped due to reduced number: {extracted_number} < {self.last_extracted_number}")
+                logger.info(f"Sequence stopped due to reduced number: {extracted_number} < {self.last_extracted_number}")
                 return False  # Stop the sequence
             self.last_extracted_number = extracted_number  # Update the last extracted number
         else:
-            print("No number extracted from the image. Stopping sequence.")
-            logging.info("Sequence stopped due to failure to extract a number.")
+            logger.info("Sequence stopped due to failure to extract a number.")
             return False  # Stop the sequence
 
         # Delete old screenshots asynchronously
@@ -260,7 +258,7 @@ class ImageProcessor:
 
 
 async def main():
-    print(f"Starting in {START_DELAY} seconds...")
+    logger.info(f"Starting in {START_DELAY} seconds...")
     await asyncio.sleep(START_DELAY)
 
     sequence_count = 0
@@ -275,14 +273,14 @@ async def main():
                     if not await image_processor.capture_and_process(window_id, sequence_count):
                         break  # Stop the sequence if conditions are met
                 else:
-                    print("Chiaki-ng window not found.")
-            print(f"Executing sequence {sequence_count}...")
+                    logger.warning("Chiaki-ng window not found.")
+            logger.info(f"Executing sequence {sequence_count}...")
             execute_sequence()
             
     except KeyboardInterrupt:
-        print("\nScript interrupted by user. Exiting...")
+        logger.info("Script interrupted by user. Exiting...")
 
-    print("Done!")
+    logger.info("Done!")
 
 if __name__ == "__main__":
     asyncio.run(main())
