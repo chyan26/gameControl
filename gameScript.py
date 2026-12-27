@@ -30,6 +30,7 @@ logger.addHandler(_console_handler)
 CROP_BOX = (0.86, 0.86, 0.93, 0.90)  # left, top, right, bottom as image fractions
 IMAGE_TOLERANCE = 10  # RMS difference above which the screen counts as changed
 START_DELAY = 3  # seconds before the macro starts
+OCR_RETRY_LIMIT = 2  # consecutive suspect OCR readings before the macro stops
 
 _keyboard = None
 
@@ -120,10 +121,44 @@ def execute_sequence():
 
 
 
+def prepare_ocr_image(img):
+    """
+    Crops the rune counter region and enhances it for OCR.
+    """
+    img = img.convert("L")
+    width, height = img.size
+    box = (width * CROP_BOX[0], height * CROP_BOX[1],
+           width * CROP_BOX[2], height * CROP_BOX[3])
+    cropped = img.crop(box).filter(ImageFilter.SHARPEN)
+    return ImageEnhance.Contrast(cropped).enhance(2.0)
+
+
+def parse_number(texts):
+    """
+    Returns the first number found in a list of OCR strings (thousand
+    separators removed), or None.
+    """
+    for text in texts or []:
+        digits = re.sub(r'[,.\s]', '', text)
+        match = re.search(r'\d+', digits)
+        if match:
+            return match.group()
+    return None
+
+
 class ImageProcessor:
     def __init__(self):
         self.last_image_path = None
         self.last_extracted_number = None
+        self.suspect_readings = 0  # consecutive failed or decreasing OCR readings
+        self._reader = None
+
+    def get_reader(self):
+        """Creates the (slow to initialise) easyOCR reader once and reuses it."""
+        if self._reader is None:
+            import easyocr
+            self._reader = easyocr.Reader(['en'], gpu=False)
+        return self._reader
 
     def get_chiaki_window_id(self):
         """
@@ -160,41 +195,19 @@ class ImageProcessor:
     def extract_number_from_image(self, image_path):
         """
         Extracts a number from the lower-right corner of the given image using OCR.
+        Returns the number as a string, or None if nothing could be read.
         """
-        import pytesseract
-        import easyocr
-        img = Image.open(image_path)
-        img = img.convert("L")  # Convert to grayscale  # Convert to grayscale
+        with Image.open(image_path) as img:
+            cropped_img = prepare_ocr_image(img)
+        cropped_img.save("cropped_image.png")  # Kept for debugging OCR problems
 
-        # Crop the lower-right corner (adjust coordinates as needed)
-        width, height = img.size
-        left, top, right, bottom = (
-            width * CROP_BOX[0], height * CROP_BOX[1],
-            width * CROP_BOX[2], height * CROP_BOX[3])
-
-        cropped_img = img.crop((left, top, right, bottom))
-        # Enhance the image
-        cropped_img = cropped_img.filter(ImageFilter.SHARPEN)  # Sharpen the image
-        enhancer = ImageEnhance.Contrast(cropped_img)
-        cropped_img = enhancer.enhance(2.0)  # Increase contrast
-        cropped_img.save("cropped_image.png")  # Save cropped image for debugging
-
-        # Use pytesseract to extract text
-        text = pytesseract.image_to_string(cropped_img, config='--psm 6 digits')
-
-        self.reader = easyocr.Reader(['en'], gpu=False)  # Initialize easyOCR reader
-        text = self.reader.readtext("cropped_image.png", detail=0)  # Extract text without bounding box details
-        #print(f"OCR text: {text}")
-
-        # Extract the number using regex
-        match = re.search(r'\d+', text[0])
-        if match:
-            number = match.group()
+        texts = self.get_reader().readtext("cropped_image.png", detail=0, allowlist="0123456789,.")
+        number = parse_number(texts)
+        if number:
             logger.info(f"Extracted number: {number}")
-            return number
         else:
             logger.info("No number found.")
-            return None
+        return number
 
     def compare_images(self, img1_path, img2_path, tolerance=10):
         """
@@ -240,15 +253,23 @@ class ImageProcessor:
 
         # Extract number from the captured image
         extracted_number = self.extract_number_from_image(current_image_path)
-        if extracted_number:
-            logger.info(f"Extracted number from image: {extracted_number}")
-            if self.last_extracted_number and int(extracted_number) < int(self.last_extracted_number):
-                logger.info(f"Sequence stopped due to reduced number: {extracted_number} < {self.last_extracted_number}")
-                return False  # Stop the sequence
-            self.last_extracted_number = extracted_number  # Update the last extracted number
+        if extracted_number is None:
+            reason = "failure to extract a number"
+        elif self.last_extracted_number is not None and int(extracted_number) < int(self.last_extracted_number):
+            reason = f"reduced number: {extracted_number} < {self.last_extracted_number}"
         else:
-            logger.info("Sequence stopped due to failure to extract a number.")
-            return False  # Stop the sequence
+            reason = None
+            self.last_extracted_number = extracted_number
+
+        # A single misread should not abort a long farming run
+        if reason:
+            self.suspect_readings += 1
+            logger.info(f"Suspect reading {self.suspect_readings}/{OCR_RETRY_LIMIT}: {reason}")
+            if self.suspect_readings >= OCR_RETRY_LIMIT:
+                logger.info(f"Sequence stopped due to {reason}")
+                return False  # Stop the sequence
+        else:
+            self.suspect_readings = 0
 
         # Delete old screenshots asynchronously
         await self.delete_old_images(current_image_path)
