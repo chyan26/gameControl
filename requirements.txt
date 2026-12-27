@@ -1,0 +1,5 @@
+pynput
+Pillow
+easyocr
+pyobjc-framework-Quartz; sys_platform == "darwin"
+pyobjc-framework-CoreServices; sys_platform == "darwin"
